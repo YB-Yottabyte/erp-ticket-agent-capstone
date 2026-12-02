@@ -340,6 +340,22 @@ class ERPDatabase:
                     """,
                     (job_name, start_date, end_date),
                 ).fetchall()
+                # Answer "when did this job last succeed?" directly, so the agent
+                # does not page backwards through empty date windows.
+                last_success = connection.execute(
+                    """
+                    SELECT id, started_at
+                    FROM job_runs
+                    WHERE job_name = ? AND status = 'SUCCESS' AND started_at <= ?
+                    ORDER BY started_at DESC, id DESC
+                    LIMIT 1
+                    """,
+                    (job_name, end_date),
+                ).fetchone()
+                earliest = connection.execute(
+                    "SELECT MIN(started_at) FROM job_runs WHERE job_name = ?",
+                    (job_name,),
+                ).fetchone()[0]
             finally:
                 connection.close()
 
@@ -349,16 +365,25 @@ class ERPDatabase:
                 "message": "Could not read the job history",
             }
 
+        history = {
+            "earliest_recorded_run": earliest,
+            "last_success_on_or_before_end_date": (
+                dict(last_success) if last_success is not None else None
+            ),
+        }
+
         if not rows:
             return {
                 "status": "not_found",
                 "message": "No job runs found in this date range",
                 "job_name": job_name,
+                "history": history,
             }
 
         return {
             "status": "ok",
             "job_runs": [dict(row) for row in rows],
+            "history": history,
         }
 
     # Find documents: "INV-0009", "SO-0001", or customer name -> candidates.

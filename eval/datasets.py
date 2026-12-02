@@ -124,6 +124,46 @@ class DatasetBuilder:
         ]
         return world
 
+    # A second held-out set for checking changes made after the first evaluation:
+    # new seeds and new record-ID ranges that no earlier split or tuning run used.
+    def generate_fresh(self):
+        self.output.mkdir(parents=True, exist_ok=False)
+        codes = [code for code in TAXONOMY if code != "UNKNOWN"]
+        for index in range(5 * len(codes)):
+            code = codes[index % len(codes)]
+            seed = 40000 + index
+            world = World(seed)
+            world.build_base()
+            world.inject(code)
+            self.namespace(world, 30000000 + index * 10000)
+            path = self.output / "fresh" / f"case-{index:03}.db"
+            write(world, str(path))
+            self.check_database(path, 1)
+            self.register(world, "isolated", "fresh", seed, path)
+        for index in range(12):
+            world = self.unsupported_world(50000 + index, index)
+            self.namespace(world, 40000000 + index * 10000)
+            path = self.output / "fresh-unsupported" / f"case-{index:03}.db"
+            write(world, str(path))
+            self.check_database(path, 1)
+            self.register(world, "unsupported", "fresh", 50000 + index, path)
+        return self.write_manifest()
+
+    def write_manifest(self):
+        manifest = {
+            "generator": "erpsim.build_world.World",
+            "license": "MIT",
+            "synthetic_only": True,
+            "counts": dict(
+                Counter(case["dataset"] + "/" + case["split"] for case in self.cases)
+            ),
+            "cases": self.cases,
+        }
+        (self.output / "manifest.json").write_text(
+            json.dumps(manifest, indent=2) + "\n"
+        )
+        return manifest
+
     # Freeze the promised 60/30/12 split and a separate 18-ticket mixed-fault reference set.
     def generate(self):
         self.output.mkdir(parents=True, exist_ok=False)
@@ -172,6 +212,12 @@ class DatasetBuilder:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True)
+    parser.add_argument(
+        "--fresh",
+        action="store_true",
+        help="generate only the second held-out set (seeds 40000+ and 50000+)",
+    )
     args = parser.parse_args()
-    manifest = DatasetBuilder(args.out).generate()
+    builder = DatasetBuilder(args.out)
+    manifest = builder.generate_fresh() if args.fresh else builder.generate()
     print(json.dumps(manifest["counts"], indent=2))

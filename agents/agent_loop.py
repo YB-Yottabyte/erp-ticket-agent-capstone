@@ -62,7 +62,10 @@ order was created cannot explain why its price list was already expired then.
 Only investigate price-sync history when expiry does not explain this order.
 Submit as soon as these facts establish the cause; do not rule out every other
 root cause by retrieving every table. For sync failures, use job history near
-the ticket date, including the nine preceding days.
+the ticket date, including the nine preceding days. Each job-history result has
+a "history" summary with the job's earliest recorded run and its last successful
+run, so one lookup is normally enough; never page backwards through earlier
+date windows to find when the job last succeeded.
 If evidence is insufficient or contradictory, choose UNKNOWN and escalate.
 """
 
@@ -321,6 +324,7 @@ class ERPAgentLoop:
             state["tool_attempts"] < self.max_tool_calls
             and state["termination_reason"] is None
         ):
+            self._remind_budget(state)
             response = self._request_model_turn(state, tools_enabled=True)
             if response is None:
                 return
@@ -389,7 +393,19 @@ class ERPAgentLoop:
 
         if state["termination_reason"] is None:
             state["termination_reason"] = "tool_budget_exhausted"
-            state["escalate"] = True
+
+    def _remind_budget(self, state):
+        """Tell the model once when only a few lookups remain."""
+        remaining = self.max_tool_calls - state["tool_attempts"]
+        if 0 < remaining <= 2 and not state.get("budget_reminded"):
+            state["budget_reminded"] = True
+            self._instruction(
+                state,
+                f"Only {remaining} database lookup(s) remain out of {self.max_tool_calls}. "
+                "If the facts already retrieved establish the cause, call submit_diagnosis now. "
+                "Job history results include a 'history' summary with the last successful run; "
+                "do not search earlier date windows for it.",
+            )
 
     def _request_model_turn(self, state, tools_enabled):
         """Request one model response and record usage for this ticket."""
@@ -645,10 +661,15 @@ class ERPAgentLoop:
         state["escalate"] = True
 
     def _begin_tool_attempt(self, state):
-        """Consume one budget slot, or terminate safely if none remain."""
+        """Consume one budget slot, or stop investigating if none remain.
+
+        Running out of lookups does not by itself force escalation: the controller
+        still asks for a final answer without tools, and that answer must pass the
+        same schema, citation, and database verification as any other. Anything
+        unverified, UNKNOWN, or malformed is still escalated in run_loop.
+        """
         if state["tool_attempts"] >= self.max_tool_calls:
             state["termination_reason"] = "tool_budget_exhausted"
-            state["escalate"] = True
             return False
         state["tool_attempts"] += 1
         return True
